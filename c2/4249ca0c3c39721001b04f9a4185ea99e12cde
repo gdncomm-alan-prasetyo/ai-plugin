@@ -1,0 +1,23 @@
+skills/snapshot-deploy-qa2/SKILL.md
+  s_82005fd361f31e::t_db4071aa185c47 186-189
+  s_82005fd361f31e::t_e0b5fd36354714 108-119,121-123,130,133-152,156-158,168-170
+  s_82005fd361f31e::t_10e3fc1ac1cfbf 75-76
+  s_82005fd361f31e::t_fd7664720b4916 9-22
+  s_82005fd361f31e::t_91a094472f72f5 37
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.11",
+  "base_commit_sha": "c24249ca0c3c39721001b04f9a4185ea99e12cde",
+  "prompts": {},
+  "sessions": {
+    "s_82005fd361f31e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a59a2aef-7f1b-4089-9d11-c346ee07bccc",
+        "model": "claude-sonnet-5"
+      },
+      "human_author": "Alan Prasetyo <alan.prasetyo@gdn-commerce.com>"
+    }
+  }
+}
