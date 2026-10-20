@@ -6,13 +6,20 @@ description: >-
   target job's actual Jenkins parameters first: if it exposes
   TRIGGER_DEPLOYMENT + CANARY, the build itself deploys (one trigger per
   host, no GitOps PR needed); otherwise falls back to jenkins-ci-job (build)
-  + deploy-qa2 (GitOps PR, auto-merge, deployment build), auto-detecting the
-  nonprod deployment repo against the gdncomm/iam-deployment-nonprod GitHub
-  team's list. Never re-implements either skill. Use when asked "buat
-  snapshot skip test terus deploy ke qa2", "snapshot build and deploy to
-  qa2/canary", "fast build + deploy qa2", or via /ai-plugin:snapshot-qa2.
-  Run from inside the target app repo, or give owner/repo. Never touches
-  preprod or prod.
+  + deploy-qa2 (GitOps PR, auto-merge, deployment build). Auto-detects the
+  nonprod deployment repo(s) from two GitHub teams: gdncomm/iam-deployment-nonprod
+  (most services) or gdncomm/blitiket-bizplat-deployment (iam-rbac, cas,
+  keycloak, tenant-auth — iam-rbac and cas each have two deployment repos,
+  both get deployed). Canary presence is decided by whether the resolved
+  deployment repo has a canary-qa2 branch. Before deploying, diffs the app's
+  own config files against the base branch to catch added/removed
+  properties and offers to bundle them into the deployment repo's
+  properties/ files in the same pass, so a new config key doesn't silently
+  go missing at runtime. Never re-implements deploy-qa2 or jenkins-ci-job.
+  Use when asked "buat snapshot skip test terus deploy ke qa2", "snapshot
+  build and deploy to qa2/canary", "fast build + deploy qa2", or via
+  /ai-plugin:snapshot-qa2. Run from inside the target app repo, or give
+  owner/repo. Never touches preprod or prod.
 ---
 
 # Snapshot Build (skip analysis/test) → Deploy QA2
@@ -27,7 +34,7 @@ Never guess which path applies from the job's name (a `PR-<n>` job is **not** in
 ## Announce
 
 ```
-[snapshot-deploy-qa2] <repo> — stage: <discover-job|path-a-deploy|path-b-build|resolve-version|resolve-deployment-repo|deploy|done|blocked>
+[snapshot-deploy-qa2] <repo> — stage: <discover-job|path-a-deploy|path-b-build|resolve-version|resolve-deployment-repo|check-properties|deploy|done|blocked>
 ```
 
 ## Input
@@ -65,6 +72,8 @@ Trigger, then monitor to a terminal result (the runner does this automatically) 
 
 Red on any host → report which host, build number, result, build URL, and stop; do not trigger the remaining host off a build that hasn't been confirmed working, unless the user says to proceed anyway.
 
+**No properties/config bundling on this path.** A self-deploying job has no GitOps PR step to carry a properties change through — if the app's diff added a config key the deployed environment doesn't have yet (same check as Path B's Stage 4.5B), say so in the report as a caveat rather than silently deploying; how this job's config actually gets updated isn't something this skill has confirmed, so don't guess a fix here.
+
 ### Report (Path A)
 
 ```
@@ -96,23 +105,57 @@ The snapshot build bumps the project's version (e.g. Maven `X.Y.Z-SNAPSHOT`). Ge
 2. Grep it for the version the build published — typical patterns: `Building .* X\.Y\.Z-SNAPSHOT`, `Setting version to X\.Y\.Z-SNAPSHOT`, a Maven `Building <artifact> X.Y.Z-SNAPSHOT` line, or the tag/commit the build pushed. The exact log format is per-repo; if nothing matches confidently, say so and ask the user to paste the version rather than guessing.
 3. Confirm the resolved version once in the report before Stage 5B — a wrong version deploys the wrong build.
 
-### Stage 4B — Detect the deployment repo
+### Stage 4B — Detect the deployment repo(s)
 
-`deploy-qa2`'s own Step 0 resolves this by fetching the app repo's `Jenkinsfile` remotely and grepping its `deployment_repo: { nonprod: ... }` block — that still works and stays the fallback, but it's a round-trip per run. IAM's nonprod deployment repos are also all listed in one place — the GitHub team **`gdncomm/iam-deployment-nonprod`** — so try that first:
+`deploy-qa2`'s own Step 0 resolves this by fetching the app repo's `Jenkinsfile` remotely and grepping its `deployment_repo: { nonprod: ... }` block — that still works and stays the last-resort fallback, but it's a round-trip per run. Two GitHub teams list nonprod deployment repos directly; check the special-app table first, since it changes *which* team and *how many* repos:
+
+**Special apps — check this first, by app repo name:**
+
+| App repo | Deployment team | Deployment repo(s) |
+|---|---|---|
+| `iam-rbac` | `gdncomm/blitiket-bizplat-deployment` **and** `gdncomm/iam-deployment-nonprod` | **Both**: `nonprod-deployment-gdn-iam-rbac` **and** `argocd-blitiket-rbac` |
+| `cas` (`gdn-cas`) | `gdncomm/blitiket-bizplat-deployment` **and** `gdncomm/iam-deployment-nonprod` | **Both**: `nonprod-deployment-gdn-iam-gdn-cas` **and** `argocd-blitiket-cas` |
+| `keycloak` (`auth-keycloak`) | `gdncomm/blitiket-bizplat-deployment` only | `argocd-blitiket-auth-keycloak` |
+| `tenant-auth` | `gdncomm/blitiket-bizplat-deployment` only | `argocd-blitiket-tenant-auth` |
+
+For `iam-rbac` and `cas`, a "deploy to qa2" request means **both** listed repos get deployed — run Stage 4.5B + Stage 5B once per repo, sequentially, never skip the second one because the first succeeded. Re-verify this table's repo names still exist before relying on them (`gh api orgs/gdncomm/teams/blitiket-bizplat-deployment/repos --paginate --jq '.[].full_name'`) — team membership can change.
+
+**Every other app — team-list match, the general case:**
 
 1. List the team's repos:
    ```bash
    gh api orgs/gdncomm/teams/iam-deployment-nonprod/repos --paginate --jq '.[].full_name'
    ```
    All of IAM's `nonprod-deployment-gdn-*` (and a couple `nonprod-deployment-shared-*`) repos come back in one call — this is the same list at https://github.com/orgs/gdncomm/teams/iam-deployment-nonprod/repositories.
-2. Match the app repo's name against that list. The common pattern is `nonprod-deployment-gdn-<app-repo-name>` (e.g. `iam-rbac` → `nonprod-deployment-gdn-iam-rbac`), but it isn't exact for every service (e.g. `gdn-cas` → `nonprod-deployment-gdn-iam-gdn-cas`) — match by substring on the app repo's core name (strip a leading `iam-`/`gdn-` and try both forms), not a rigid template.
+2. Match the app repo's name against that list. The common pattern is `nonprod-deployment-gdn-<app-repo-name>` (e.g. `iam-session-manager` → `nonprod-deployment-gdn-iam-session-manager`), but it isn't exact for every service — match by substring on the app repo's core name (strip a leading `iam-`/`gdn-` and try both forms), not a rigid template.
 3. **Exactly one confident match** → use it, note it in the report as `deployment_repo=<name> (team-list match)`.
 4. **Zero or more than one match** → don't guess between candidates. Fall back to `deploy-qa2`'s own Jenkinsfile-based Step 0 (or ask the user to pick from the listed candidates) — report it as `deployment_repo=<name> (jenkinsfile fallback)`.
-5. This step only resolves *which repo*; it does not determine canary layout (branch vs `-next` repo vs none) — that stays `deploy-qa2`'s own Step 1.5, which needs to check branches inside the resolved repo anyway.
+
+**Sanity-check the resolved repo's branch layout before treating it as a normal `deploy-qa2` target** — `gh api repos/gdncomm/<repo>/branches --jq '.[].name'`:
+
+- **Has a `qa2` branch** (with or without `canary-qa2`) → the layout `deploy-qa2` already knows. Canary presence for this repo is exactly **whether a `canary-qa2` branch exists** — that's the whole check, no separate config to read; `deploy-qa2`'s own Step 1.5 does this same branch check, this skill isn't adding new logic here, just confirming the method.
+- **No `qa2` branch, but `test`/`preprod`/`prod`** (observed on the `argocd-blitiket-*` repos) — this looks like an ArgoCD-style repo, structurally different from the Jenkins `properties/{common,qa2,canary-qa2}` layout `deploy-qa2`'s scripts expect. **Don't assume `test` means qa2 and don't force `deploy-qa2`'s scripts onto it** — stop, show the branch list, and ask the user how this repo is actually deployed (which branch, which mechanism) before proceeding. Get it confirmed once and it can be recorded for next time (e.g. in the target repo's own notes), but never guessed silently.
+
+### Stage 4.5B — Detect app-side property changes (per deployment repo, before deploying)
+
+A new config key the code now reads (e.g. a Spring `@Value`/`application*.yml` entry) is useless if the deployment repo's `properties/` files were never told about it — catch that now instead of at runtime:
+
+1. Diff the app repo's own config files between `base_branch` and the built commit:
+   ```bash
+   git diff <base_branch>...<built_commit> -- '**/application*.yml' '**/application*.yaml' '**/application*.properties' '**/bootstrap*.yml'
+   ```
+2. From the diff, list keys that were **added** or **removed** (flatten nested YAML keys with `.`, e.g. `feature.rollout.enabled`).
+3. For each deployment repo from Stage 4B, check whether the relevant `properties/common/*` and `properties/qa2/*` (or `properties/canary-qa2/*` for that host) files already define the added keys, and whether removed keys still linger there.
+4. **No added/removed keys found** → nothing to do, proceed straight to Stage 5B without asking.
+5. **Added keys missing from properties files** → this is the case that actually breaks something if skipped. Show the list, propose adding each as a `key=value` (ask for the value — never invent one), and confirm with the user.
+6. **Removed keys still present in properties files** → informational, not blocking (an unused property is harmless) — mention it, offer to remove, but don't hold up the deploy on this alone if the user wants to skip it.
+7. Whatever the user confirms in Steps 5–6 becomes the properties add/update/remove list handed to `deploy-qa2`'s own Step 3 in Stage 5B — this stage only detects and proposes, it never edits the deployment repo directly; `deploy-qa2` still owns the actual commit, same shared-write gate as any other properties change through that skill.
 
 ### Stage 5B — Deploy to qa2 / canary-qa2
 
-Invoke `Skill(deploy-qa2, "<owner/repo> version <resolved version> — nonprod deployment repo is <resolved deployment_repo>, deploy to <host(s) from Input>")`. Handing over the resolved deployment repo directly satisfies `deploy-qa2`'s own Step 0 without it needing a second Jenkinsfile lookup. Let `deploy-qa2` run the rest of its flow in full: canary-layout detection, properties-change question, GitOps PR + auto-merge, deployment build — this skill does not duplicate any of that. `deploy-qa2` already refuses to default to "both" silently, so if the user only said "qa2/canaryqa2" loosely, its own Step 2 question is the real confirmation gate, not a formality to skip.
+For each deployment repo resolved in Stage 4B (one, or two for `iam-rbac`/`cas` — run sequentially, not in parallel):
+
+Invoke `Skill(deploy-qa2, "<owner/repo> version <resolved version> — nonprod deployment repo is <resolved deployment_repo>, deploy to <host(s) from Input>, properties change: <Stage 4.5B's confirmed list, or 'none'>")`. Handing over the resolved deployment repo and the confirmed properties list directly satisfies `deploy-qa2`'s own Step 0 and pre-answers its Step 3, without it needing a second Jenkinsfile lookup or asking blind. Let `deploy-qa2` run the rest of its flow in full: canary-layout detection, GitOps PR + auto-merge, deployment build — this skill does not duplicate any of that. `deploy-qa2` already refuses to default to "both" (hosts) silently, so if the user only said "qa2/canaryqa2" loosely, its own Step 2 question is the real confirmation gate, not a formality to skip.
 
 ### Report (Path B)
 
@@ -122,8 +165,9 @@ repo=<owner/repo>
 path=B (build-only job → deploy-qa2)
 snapshot_build=<build n> <SUCCESS|FAILURE> (<build_url>)
 version=<X.Y.Z-SNAPSHOT>
-deployment_repo=<name> (team-list match | jenkinsfile fallback | user-picked)
-deploy=<deploy-qa2's own Return Format, relayed as-is>
+deployment_repos=<name (team-list match | jenkinsfile fallback | user-picked)[, name (...)]>
+properties_change=<N keys added/updated, M removed | none detected>
+deploy=<deploy-qa2's own Return Format, relayed as-is — once per deployment repo>
 ```
 
 ---
@@ -139,5 +183,9 @@ deploy=<deploy-qa2's own Return Format, relayed as-is>
 - **Never trigger a parameterized build against a job discovery shows has no matching params.** Confirm `RELEASE_TYPE`/`SKIP_ANALYSIS_AND_TEST_FOR_BUILD` actually exist on the resolved job before triggering — otherwise stop and ask, don't run a plain build and call it a snapshot.
 - **A denied trigger is a stop, not an obstacle to route around.** Report what was about to run and why, then wait for the user — never retry via a different tool, script, or path.
 - **Deployment repo match must be confident (Path B).** Ambiguous or no match → fall back to the Jenkinsfile lookup or ask; never deploy to a guessed repo.
+- **`iam-rbac` and `cas` deploy to both their deployment repos, always.** Skipping the second because the first succeeded is an incomplete deploy, not a partial success.
+- **Canary = does the resolved deployment repo have a `canary-qa2` branch, nothing more.** Check it live every run (`gh api repos/<repo>/branches`); don't remember a past answer.
+- **A repo without a `qa2` branch is not automatically a `deploy-qa2` target.** Different branch layout (e.g. `test`/`preprod`/`prod`) means a different, unconfirmed deployment mechanism — stop and ask rather than force the Jenkins-flow scripts onto it.
+- **Property changes are detected from the app's own diff, never invented.** A key with no clear value in the diff → ask the user for the value, don't guess one. Deployment repo edits still go through `deploy-qa2`'s own Step 3/4 — this skill only proposes.
 - **Host selection is confirmed, not assumed** — "qa2/canaryqa2" in the request is a strong hint, not a substitute for confirming which host(s) actually got triggered/deployed.
 - **Never touches preprod or prod.** Same boundary as `deploy-qa2` — use `prepare-pr-for-preprod-prod` for those.
