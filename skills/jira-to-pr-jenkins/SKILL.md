@@ -26,15 +26,18 @@ Stop on the first failure and say how to fix it.
 2. `jenkins-ai-agent` plugin installed. Missing → `/plugin marketplace add git@github.com:gdncomm/agent-plugins.git` then `/plugin install jenkins-ai-agent@agent-plugins`.
 3. `JENKINS_CI_URL`, `JENKINS_CI_USER_ID`, `JENKINS_CI_TOKEN` set. Check presence only, never print values.
 4. User-scoped Jenkins credentials cannot be checked from here. Remind once: `CLAUDE_API_KEY` (from `claude setup-token`), `JIRA_CREDENTIAL`, `JENKINS_API_TOKEN`, and `FIGMA_TOKEN` if the ticket links Figma. Never ask for their values.
-5. `origin` owner is `gdncomm`. Anything else → stop.
-6. Base branch: ask the user (default suggestion: current branch; never `master` without an explicit yes). It must exist on `origin` — Jenkins clones from GitHub. Unpushed local commits or a dirty tree are invisible to the agent → tell the user; do not push for them.
-7. Work branch, same rule as `jira-to-pr`: `feature/{KEY}-{summary}` (spaces → `-`, drop `~^:?*[\` and control characters, `/` and `.` → `-`, collapse `-`), checked with `git check-ref-format --branch`. Already on `origin` → ask: reuse or stop.
-8. `jira-worklog` `start <KEY>` if not already tracking.
+5. Runner branch job exists (the script exits 3 if not). Missing → ask the user, then create it from `main`: `gh api repos/gdncomm/ai-agent-jenkins-runner/git/refs -f ref=refs/heads/<branch> -f sha=<main sha>`. A new branch may need one manual build in Jenkins before it accepts parameters.
+6. `origin` owner is `gdncomm`. Anything else → stop.
+7. Base branch: ask the user (default suggestion: current branch; never `master` without an explicit yes). It must exist on `origin` — Jenkins clones from GitHub. Unpushed local commits or a dirty tree are invisible to the agent → tell the user; do not push for them.
+8. Work branch, same rule as `jira-to-pr`: `feature/{KEY}-{summary}` (spaces → `-`, drop `~^:?*[\` and control characters, `/` and `.` → `-`, collapse `-`), checked with `git check-ref-format --branch`. Already on `origin` → ask: reuse or stop.
+9. `jira-worklog` `start <KEY>` if not already tracking.
 
 ## How to run one agent mode (used by every stage)
 
-1. `Skill(jenkins-ai-agent:run-in-jenkins-ai-agent, "<MODE> <ticket URL>")`, supplying: base = Stage 0 branch, `branch.work` = the Stage 0 work branch (this overrides the skill's `feature/<KEY>`), and `pr.url` for `FIX_*` / `CODE_REVIEW`. Its confirm-before-trigger question stays — one confirmation per run.
-2. Take the `Queue URL` it prints. No queue URL → do not guess from `lastBuild`; the job is shared by everyone. Ask the user for the build URL.
+Runs go to **your own branch** of `gdncomm/ai-agent-jenkins-runner` (`AI_AGENT_RUNNER_BRANCH`, default `alan-prasetyo`), never `main` or `ai-main`. So do **not** invoke `jenkins-ai-agent:run-in-jenkins-ai-agent`: its script is fixed to `job/main`.
+
+1. Build `OVERRIDE_PROPERTIES` with the keys and defaults in that plugin's `run-in-jenkins-ai-agent/SKILL.md` (read it, do not run it): `github.repo.url` from `origin`, `jira.ticket.url`, `branch.base` = Stage 0 base, `branch.work` = Stage 0 work branch, plus `pr.url` for `FIX_*` / `CODE_REVIEW`.
+2. Show mode, runner branch, repo, base, work branch and ticket; confirm. Then `scripts/trigger_run.sh <MODE> "$OVERRIDE_PROPERTIES" [--failed-build-url|--jira-comment-url <url>]`. Take the `Queue URL` it prints. No queue URL → do not guess from `lastBuild`; ask the user for the build URL.
 3. Run `scripts/wait_build.sh <queue URL>` with `run_in_background: true`. Do not poll. Never cancel a build.
 4. One run at a time per ticket. Never re-trigger while one is running or its result is unknown (`TIMEOUT` → wait again with the printed URL).
 5. `SUCCESS` only means the pipeline finished. Verify the artifact of the stage (below) before moving on.
@@ -44,7 +47,7 @@ Record `{mode, build_url, result}` for the report.
 
 ## Stage 1 — Plan
 
-1. Run `PLAN` (the run skill performs the ticket readiness check; thin ticket → the user decides).
+1. `Skill(jenkins-ai-agent:check-jira-ticket-readiness, "<ticket URL> PLAN")` (thin ticket → the user decides), then run `PLAN`.
 2. Verify a new `plan.txt` (`plan-<repo>.txt` for several repos) is attached to the ticket. Show the user a short summary: files to change, design decisions, open questions, anything outside the acceptance criteria.
 3. **Gate:** **Approve** / **Revise** / **Stop**. Revise → post the feedback as a Jira comment (show it, confirm) and re-run `PLAN`. Max 3 rounds. Open questions must be answered before Approve.
 
@@ -96,7 +99,7 @@ Finish with `jira-worklog log <KEY>` (confirmed). Merge and deploy stay with the
 ## Rules
 
 - **Jenkins writes the code.** Local writes are limited to `test-cases/*.md`.
-- **Reuse, never rebuild.** Triggering goes through `jenkins-ai-agent`; never call `buildWithParameters` yourself.
+- **Reuse, never rebuild.** Trigger only through `scripts/trigger_run.sh`; readiness check, properties and guide come from `jenkins-ai-agent`.
 - **Confirm every outward write:** each run, Jira comment, PR comment, push, worklog.
 - **No secrets** in tickets, comments or `OVERRIDE_PROPERTIES` — the run log commit stores the properties in Git.
 - **Model:** keep the plugin's `sonnet`; use `opus` or an effort line only when the user asks.
