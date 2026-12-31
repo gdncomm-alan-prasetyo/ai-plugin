@@ -1,0 +1,21 @@
+skills/jira-to-pr-jenkins/SKILL.md
+  s_84306c756bb535::t_0ce36c20e8674f 29-33,37-40,50,102
+skills/jira-to-pr-jenkins/scripts/trigger_run.sh
+  s_84306c756bb535::t_fccb7060ef47f4 1-76
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.11",
+  "base_commit_sha": "9183079998af79b085e8e4da1011e25961274a9c",
+  "prompts": {},
+  "sessions": {
+    "s_84306c756bb535": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f634f996-0d92-46a4-bd2b-8b4968be1f52",
+        "model": "claude-sonnet-5-6"
+      },
+      "human_author": "Alan Prasetyo <alan.prasetyo@gdn-commerce.com>"
+    }
+  }
+}
