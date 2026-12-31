@@ -9,6 +9,8 @@ Placeholder Claude Code plugin.
   plugin.json        # plugin manifest
   marketplace.json   # local marketplace entry (for /plugin install)
 skills/jira-to-pr/SKILL.md            # Jira → PR flow (source of truth)
+skills/jira-to-pr-jenkins/SKILL.md    # Jira → PR, coded by the Jenkins AI agent
+commands/jira-pr-jenkins.md           # /ai-plugin:jira-pr-jenkins <KEY> [--auto] (needs jenkins-ai-agent plugin)
 skills/snapshot-deploy-qa2/SKILL.md   # snapshot build (skip test) → deploy qa2/canary-qa2
 skills/jira-pr-deploy-qa2/SKILL.md    # jira-to-pr + snapshot-deploy-qa2, chained
 commands/hello.md                     # /ai-plugin:hello (placeholder)
